@@ -1,0 +1,9 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+server/*.sqlite3
+server/__pycache__/
+server/tests/__pycache__/
