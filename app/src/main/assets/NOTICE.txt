@@ -1,0 +1,2 @@
+AuthChain Mobile Lab — synthetic test fixture only.
+No production telecom accounts, login endpoints or credentials are used.
