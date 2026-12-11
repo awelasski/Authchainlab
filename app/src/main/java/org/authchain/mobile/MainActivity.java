@@ -40,6 +40,13 @@ public final class MainActivity extends Activity {
     private String pendingExport = "[]";
     private String url;
     private boolean busy = false;
+    private EditText labelA;
+    private EditText labelB;
+    private EditText labelC;
+    private EditText demoTitle;
+    private EditText demoNotes;
+    private JSONObject pendingManual;
+
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -159,10 +166,71 @@ public final class MainActivity extends Activity {
         paragraph(overview, "Один и тот же фиктивный эпизод A → B → C может приводить к разным результатам в зависимости от привязки идентичности и уже открытой SSO-сессии.");
         overview.addView(text("История запусков: " + history.list().length(), 14, GREEN, true));
         gap(page, 5);
+        renderManualInputs();
         scenarioCard("strict", "Строгая модель", "A подтверждён → сервис A → отображается A");
         scenarioCard("sticky-fixture", "Сохранённая транзакция", "Модель выдаёт C после изменения идентичности");
         scenarioCard("seamless-fixture", "Независимая SSO-сессия", "Подтверждён A, но интерфейс сохраняет C");
         if (busy) paragraph(page, "Выполняется запрос к тестовому API…");
+    }
+
+    private EditText manualField(LinearLayout parent, String label, String key, String initial) {
+        parent.addView(text(label, 13, MUTED, true));
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setText(getPreferences(MODE_PRIVATE).getString(key, initial));
+        field.setTextColor(FG);
+        field.setHintTextColor(MUTED);
+        field.setTextSize(15);
+        parent.addView(field);
+        gap(parent, 8);
+        return field;
+    }
+
+    private void renderManualInputs() {
+        LinearLayout form = card(page);
+        heading(form, "Данные демонстрационного задания");
+        paragraph(form, "Впишите произвольные тестовые идентификаторы TEST-..., название и заметку. Эти данные сохраняются только на устройстве и не отправляются на сервер.");
+        demoTitle = manualField(form, "Название", "demo_title", "Проверка привязки сессии");
+        labelA = manualField(form, "A · исходная тестовая учётная запись", "demo_a", "TEST-A");
+        labelB = manualField(form, "B · тестовый контакт подтверждения", "demo_b", "TEST-B");
+        labelC = manualField(form, "C · новая тестовая учётная запись", "demo_c", "TEST-C");
+        demoNotes = manualField(form, "Заметки для отчёта", "demo_notes", "");
+    }
+
+    private JSONObject collectManual() throws Exception {
+        String a = labelA.getText().toString().trim();
+        String b = labelB.getText().toString().trim();
+        String c = labelC.getText().toString().trim();
+        String title = demoTitle.getText().toString().trim();
+        String notes = demoNotes.getText().toString().trim();
+        String pattern = "TEST-[A-Za-z0-9_-]{1,24}";
+        if (!a.matches(pattern) || !b.matches(pattern) || !c.matches(pattern)) {
+            throw new IllegalArgumentException("Используйте идентификаторы TEST-... (латинские буквы, цифры, _, -)");
+        }
+        if (a.equals(b) || a.equals(c) || b.equals(c)) {
+            throw new IllegalArgumentException("A, B и C должны иметь разные тестовые идентификаторы");
+        }
+        if (title.isEmpty() || title.length() > 64 || notes.length() > 160) {
+            throw new IllegalArgumentException("Название: от 1 до 64 символов; заметка: до 160");
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("demo_a", a).putString("demo_b", b).putString("demo_c", c)
+                .putString("demo_title", title).putString("demo_notes", notes).apply();
+        JSONObject identities = new JSONObject();
+        identities.put("A", a).put("B", b).put("C", c);
+        return new JSONObject().put("title", title).put("notes", notes).put("identifiers", identities);
+    }
+
+    private void attachManual(JSONObject result, JSONObject manual) throws Exception {
+        if (manual == null) return;
+        result.put("manual_demo", manual);
+        JSONObject ids = manual.getJSONObject("identifiers");
+        String subject = result.optString("authenticated_subject");
+        String service = result.optString("service_subject");
+        String displayed = result.optString("displayed_subject");
+        result.put("authenticated_label", ids.optString(subject, subject));
+        result.put("service_label", ids.optString(service, service));
+        result.put("displayed_label", ids.optString(displayed, displayed));
     }
 
     private void scenarioCard(String name, String title, String subtitle) {
@@ -174,12 +242,15 @@ public final class MainActivity extends Activity {
     }
 
     private void runOffline(String scenario) {
-        try { complete(FixtureEngine.simulate(scenario)); }
-        catch (Exception e) { showError(e); }
+        try {
+            pendingManual = collectManual();
+            complete(FixtureEngine.simulate(scenario));
+        } catch (Exception e) { showError(e); }
     }
 
     private void runRemote(String scenario) {
         if (busy) return;
+        try { pendingManual = collectManual(); } catch (Exception e) { showError(e); return; }
         busy = true;
         render();
         final String base = url;
@@ -197,6 +268,8 @@ public final class MainActivity extends Activity {
         try {
             if (!result.optBoolean("synthetic", false))
                 throw new IllegalArgumentException("Ответ не отмечен как синтетический");
+            attachManual(result, pendingManual);
+            pendingManual = null;
             history.append(result);
             render();
             showResult(result);
@@ -205,11 +278,29 @@ public final class MainActivity extends Activity {
 
     private void showResult(JSONObject result) {
         StringBuilder sb = new StringBuilder();
+        JSONObject manual = result.optJSONObject("manual_demo");
+        if (manual != null) {
+            sb.append("Задание: ").append(manual.optString("title")).append("\n");
+            JSONObject ids = manual.optJSONObject("identifiers");
+            if (ids != null) {
+                sb.append("A: ").append(ids.optString("A"))
+                  .append("  B: ").append(ids.optString("B"))
+                  .append("  C: ").append(ids.optString("C")).append("\n");
+            }
+            if (!manual.optString("notes").isEmpty())
+                sb.append("Примечание: ").append(manual.optString("notes")).append("\n");
+            sb.append("\n");
+        }
         sb.append("Сценарий: ").append(result.optString("scenario")).append("\n")
           .append("Источник: ").append(result.optString("source")).append("\n")
           .append("Подтверждённый субъект: ").append(result.optString("authenticated_subject")).append("\n")
           .append("Сессия сервиса: ").append(result.optString("service_subject")).append("\n")
-          .append("Показанный аккаунт: ").append(result.optString("displayed_subject")).append("\n\n");
+          .append("Показанный аккаунт: ").append(result.optString("displayed_subject")).append("\n");
+        if (manual != null)
+            sb.append("Метки: auth=").append(result.optString("authenticated_label"))
+              .append(", service=").append(result.optString("service_label"))
+              .append(", UI=").append(result.optString("displayed_label")).append("\n");
+        sb.append("\n");
         JSONArray events = result.optJSONArray("events");
         if (events != null) {
             for (int i = 0; i < events.length(); i++) {
@@ -245,7 +336,12 @@ public final class MainActivity extends Activity {
             JSONObject run = runs.optJSONObject(i);
             if (run == null) continue;
             LinearLayout entry = card(page);
-            entry.addView(text(run.optString("scenario"), 16, FG, true));
+            JSONObject input = run.optJSONObject("manual_demo");
+            entry.addView(text(input == null ? run.optString("scenario") : input.optString("title"), 16, FG, true));
+            if (input != null) {
+                JSONObject ids = input.optJSONObject("identifiers");
+                if (ids != null) paragraph(entry, "A: " + ids.optString("A") + " · B: " + ids.optString("B") + " · C: " + ids.optString("C"));
+            }
             gap(entry, 6);
             paragraph(entry, run.optString("timestamp") + " · " + run.optString("source"));
             entry.addView(text("Auth: " + run.optString("authenticated_subject")
