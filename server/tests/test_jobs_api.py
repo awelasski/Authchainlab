@@ -12,9 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from jobs_api import JobStore, make_server
 
 def payload(scenario="strict", **kwargs):
-    return dict(scenario=scenario, title="Executive synthetic demo",
+    data = dict(scenario=scenario, title="Executive synthetic demo",
                 identifiers={"A":"TEST-ALPHA","B":"TEST-CONTACT","C":"TEST-CHARLIE"},
-                notes="No live credentials",**kwargs)
+                notes="No live credentials")
+    data.update(kwargs)
+    return data
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
