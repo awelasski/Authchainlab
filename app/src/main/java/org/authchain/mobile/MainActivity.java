@@ -39,6 +39,8 @@ public final class MainActivity extends Activity {
     private String currentTab = "scenarios";
     private String pendingExport = "[]";
     private String url;
+    private String jobsUrl;
+    private JSONArray jobsSnapshot = new JSONArray();
     private boolean busy = false;
     private EditText labelA;
     private EditText labelB;
@@ -54,6 +56,7 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(NAVY);
         history = new HistoryStore(this);
         url = getPreferences(MODE_PRIVATE).getString("lab_url", "http://10.0.2.2:8765");
+        jobsUrl = getPreferences(MODE_PRIVATE).getString("jobs_url", "http://10.0.2.2:8770");
         render();
     }
 
@@ -137,6 +140,7 @@ public final class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         tab(nav, "Сценарии", "scenarios");
+        tab(nav, "Задания", "jobs");
         tab(nav, "История", "history");
         tab(nav, "Стенд", "settings");
         root.addView(nav);
@@ -147,7 +151,8 @@ public final class MainActivity extends Activity {
         scroll.addView(page);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        if (currentTab.equals("history")) renderHistory();
+        if (currentTab.equals("jobs")) renderJobs();
+        else if (currentTab.equals("history")) renderHistory();
         else if (currentTab.equals("settings")) renderSettings();
         else renderScenarios();
     }
@@ -239,6 +244,149 @@ public final class MainActivity extends Activity {
         paragraph(c, subtitle);
         c.addView(button("Запустить автономно", BLUE, v -> runOffline(name)));
         c.addView(button("Запустить на локальном API", Color.rgb(20, 113, 105), v -> runRemote(name)));
+        c.addView(button("В очередь заданий", Color.rgb(88, 63, 154), v -> enqueueDemo(name)));
+    }
+
+    private void enqueueDemo(String scenario) {
+        if (busy) return;
+        final JSONObject manual;
+        try { manual = collectManual(); }
+        catch (Exception e) { showError(e); return; }
+        busy = true;
+        render();
+        final String base = jobsUrl;
+        io.execute(() -> {
+            try {
+                JSONObject req = new JSONObject();
+                req.put("scenario", scenario);
+                req.put("title", manual.optString("title"));
+                req.put("notes", manual.optString("notes"));
+                req.put("identifiers", manual.getJSONObject("identifiers"));
+                JSONObject created = ApiClient.createJob(base, req);
+                runOnUiThread(() -> {
+                    busy = false;
+                    currentTab = "jobs";
+                    render();
+                    message("Задание создано: " + created.optString("status"));
+                    refreshJobs();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    currentTab = "scenarios";
+                    render();
+                    showError(e);
+                });
+            }
+        });
+    }
+
+    private void refreshJobs() {
+        if (busy) return;
+        busy = true;
+        final String base = jobsUrl;
+        io.execute(() -> {
+            try {
+                JSONObject response = ApiClient.listJobs(base);
+                JSONArray rows = response.getJSONArray("jobs");
+                runOnUiThread(() -> {
+                    jobsSnapshot = rows;
+                    busy = false;
+                    if (currentTab.equals("jobs")) render();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (currentTab.equals("jobs")) render();
+                    showError(e);
+                });
+            }
+        });
+    }
+
+    private void renderJobs() {
+        LinearLayout overview = card(page);
+        heading(overview, "Очередь заданий");
+        paragraph(overview, "Синтетический конвейер: queued → leased → running → completed / retry / failed / cancelled. Сервер хранит задания в SQLite.");
+        overview.addView(text("Заданий в списке: " + jobsSnapshot.length(), 14, GREEN, true));
+        overview.addView(button("Обновить статусы", BLUE, v -> refreshJobs()));
+        if (busy) paragraph(page, "Загружаются данные очереди…");
+        if (jobsSnapshot.length() == 0) {
+            LinearLayout empty = card(page);
+            heading(empty, "Нет загруженных заданий");
+            paragraph(empty, "Откройте «Сценарии», заполните тестовые A/B/C и нажмите «В очередь заданий». Затем обновите список.");
+        }
+        for (int i = 0; i < jobsSnapshot.length(); i++) {
+            JSONObject job = jobsSnapshot.optJSONObject(i);
+            if (job == null) continue;
+            JSONObject payload = job.optJSONObject("payload");
+            String title = payload == null ? job.optString("id") : payload.optString("title");
+            String status = job.optString("status");
+            LinearLayout entry = card(page);
+            heading(entry, title);
+            paragraph(entry, "Статус: " + status + "  ·  Попыток: " + job.optInt("attempts"));
+            if (payload != null) paragraph(entry, "Сценарий: " + payload.optString("scenario"));
+            JSONObject result = job.optJSONObject("result");
+            if (result != null) {
+                entry.addView(text("Verified: " + result.optString("authenticated_label")
+                        + "  UI: " + result.optString("displayed_label"), 13, GREEN, true));
+                gap(entry, 8);
+            }
+            entry.addView(button("Открыть журнал", BLUE, v -> showJobDetail(job)));
+            if (status.equals("queued") || status.equals("retry") ||
+                    status.equals("leased") || status.equals("running")) {
+                entry.addView(button("Отменить", Color.rgb(139, 49, 66),
+                        v -> cancelJob(job.optString("id"))));
+            }
+        }
+    }
+
+    private void showJobDetail(JSONObject job) {
+        StringBuilder out = new StringBuilder();
+        JSONObject payload = job.optJSONObject("payload");
+        if (payload != null) {
+            out.append(payload.optString("scenario")).append("\n");
+            JSONObject ids = payload.optJSONObject("identifiers");
+            if (ids != null) {
+                out.append("A: ").append(ids.optString("A")).append("\n")
+                        .append("B: ").append(ids.optString("B")).append("\n")
+                        .append("C: ").append(ids.optString("C")).append("\n");
+            }
+        }
+        out.append("\nID: ").append(job.optString("id"))
+                .append("\nStatus: ").append(job.optString("status"))
+                .append("\nAttempts: ").append(job.optInt("attempts")).append("\n\n");
+        JSONArray events = job.optJSONArray("events");
+        if (events != null) {
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject e = events.optJSONObject(i);
+                if (e != null) out.append(e.optString("at")).append("\n")
+                        .append(e.optString("status")).append(" · ")
+                        .append(e.optString("detail")).append("\n\n");
+            }
+        }
+        JSONObject result = job.optJSONObject("result");
+        if (result != null) out.append("Подтверждён: ").append(result.optString("authenticated_label"))
+                .append("\nПоказан: ").append(result.optString("displayed_label")).append("\n");
+        new AlertDialog.Builder(this).setTitle("Журнал задания")
+                .setMessage(out.toString()).setPositiveButton("Закрыть", null).show();
+    }
+
+    private void cancelJob(String id) {
+        if (busy) return;
+        new AlertDialog.Builder(this).setTitle("Отменить задание?")
+                .setNegativeButton("Нет", null).setPositiveButton("Отменить", (d, choice) -> {
+                    busy = true;
+                    final String base = jobsUrl;
+                    io.execute(() -> {
+                        try {
+                            ApiClient.cancelJob(base, id);
+                            runOnUiThread(() -> { busy = false; refreshJobs(); });
+                        } catch (Exception e) {
+                            runOnUiThread(() -> { busy = false; showError(e); });
+                        }
+                    });
+                }).show();
     }
 
     private void runOffline(String scenario) {
@@ -403,6 +551,24 @@ public final class MainActivity extends Activity {
             message("Адрес сохранён");
         }));
         settings.addView(button("Проверить API", Color.rgb(20, 113, 105), v -> checkHealth()));
+        LinearLayout jobs = card(page);
+        heading(jobs, "API очереди заданий");
+        paragraph(jobs, "Отдельный синтетический обработчик заданий, по умолчанию порт 8770.");
+        EditText queueAddress = new EditText(this);
+        queueAddress.setSingleLine(true);
+        queueAddress.setText(jobsUrl);
+        queueAddress.setTextColor(FG);
+        queueAddress.setTextSize(14);
+        jobs.addView(queueAddress);
+        jobs.addView(button("Сохранить API очереди", BLUE, v -> {
+            String candidate = queueAddress.getText().toString().trim();
+            if (!ApiClient.isPrivateLabUrl(candidate)) {
+                message("Требуется приватный адрес стенда"); return;
+            }
+            jobsUrl = candidate;
+            getPreferences(MODE_PRIVATE).edit().putString("jobs_url", candidate).apply();
+            message("Адрес очереди сохранён");
+        }));
         LinearLayout info = card(page);
         heading(info, "Сетевые ограничения");
         paragraph(info, "Приложение передаёт только названия синтетических сценариев. Оно не собирает номера телефонов, OTP, cookie, токены или данные аккаунтов. Подключение к общедоступным доменам заблокировано.");
