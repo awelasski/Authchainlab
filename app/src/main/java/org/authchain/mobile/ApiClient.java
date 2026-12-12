@@ -51,6 +51,25 @@ public final class ApiClient {
         return send(base, "/api/v1/simulate", body);
     }
 
+    /** v2 synthetic task API. Never sends credentials or OTP values. */
+    public static JSONObject createJob(String base, JSONObject job) throws Exception {
+        return send(base, "/api/v2/jobs", job);
+    }
+
+    public static JSONObject listJobs(String base) throws Exception {
+        return send(base, "/api/v2/jobs?limit=50", null);
+    }
+
+    public static JSONObject getJob(String base, String jobId) throws Exception {
+        if (!jobId.matches("[0-9a-fA-F-]{36}")) throw new IOException("Некорректный ID задания");
+        return send(base, "/api/v2/jobs/" + jobId, null);
+    }
+
+    public static JSONObject cancelJob(String base, String jobId) throws Exception {
+        if (!jobId.matches("[0-9a-fA-F-]{36}")) throw new IOException("Некорректный ID задания");
+        return send(base, "/api/v2/jobs/" + jobId + "/cancel", new JSONObject());
+    }
+
     private static JSONObject send(String base, String path, JSONObject body) throws Exception {
         if (!isPrivateLabUrl(base)) throw new IOException("Требуется localhost или приватный LAN-адрес");
         String normalized = base.trim().replaceAll("/+$", "");
