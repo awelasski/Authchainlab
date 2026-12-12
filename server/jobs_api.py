@@ -190,7 +190,9 @@ class JobRunner:
         while not self.stop.is_set():
             if not self.store.work_once(): self.stop.wait(self.interval)
     def close(self):
-        self.stop.set();self.thread.join(timeout=5)
+        self.stop.set()
+        if self.thread.ident is not None:
+            self.thread.join(timeout=5)
 
 def handler_for(store):
     class Handler(BaseHTTPRequestHandler):
