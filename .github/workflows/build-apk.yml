@@ -18,8 +18,8 @@ jobs:
   verify-api:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
           python-version: '3.11'
       - name: Run synthetic API tests
@@ -29,12 +29,12 @@ jobs:
     needs: verify-api
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ac638b010cf58a27ee6c972b5b920d0ae9281a0e # v4.4.1
         with:
           gradle-version: '8.9'
       - name: Prepare preinstalled Android SDK
@@ -54,7 +54,7 @@ jobs:
       - name: Compile debug APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
       - name: Upload installable APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AuthChain-Mobile-Lab-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
